@@ -1,9 +1,12 @@
 {
   "name": "rdzen-arena",
-  "version": "1.0.0",
+  "version": "7.0.0",
+  "description": "RDZEŃ — arena czołgów do gry solo, lokalnie i przez sieć",
   "private": true,
+  "main": "server.cjs",
   "scripts": {
-    "start": "node server.cjs"
+    "start": "node server.cjs",
+    "test": "node server.cjs --test"
   },
   "engines": {
     "node": ">=20"
