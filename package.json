@@ -1,7 +1,7 @@
 {
   "name": "rdzen-arena",
-  "version": "7.0.0",
-  "description": "RDZEŃ — arena czołgów do gry solo, lokalnie i przez sieć",
+  "version": "10.0.0",
+  "description": "RDZEŃ — 12 trybów, obrona przed falami bossów, 200 czołgów i edytor aren",
   "private": true,
   "main": "server.cjs",
   "scripts": {
