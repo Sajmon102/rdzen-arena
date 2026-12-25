@@ -261,6 +261,11 @@ const server = http.createServer(async (req, res) => {
         if (!session.canEdit || !CLASSICS.includes(world.gameMode)) {
           return json(res, 403, { ok: false, error: 'Edytor jest dostępny tylko dla twórcy pokoju z kodem w trybach klasycznych.' });
         }
+        if (data.type === 'sandboxUnlock') {
+          session.editorOpen = data.password === 'milo';
+          return json(res, 200, { ok: session.editorOpen });
+        }
+        if (!session.editorOpen) return json(res, 403, { ok: false, error: 'Wpisz hasło do warsztatu.' });
         if (revisionAtStart !== world.mapRevision || (data.mapRevision != null && data.mapRevision !== world.mapRevision)) {
           return json(res, 409, { ok: false, error: 'Mapa uległa zmianie. Spróbuj ponownie.' });
         }
@@ -273,6 +278,8 @@ const server = http.createServer(async (req, res) => {
         Engine.input(world, session.id, input);
         session.lastInput = performance.now();
         session.inputIdle = false;
+      } else if (data.type === 'distribute') {
+        return json(res, 200, { ok: Engine.distribute(world, session.id, data.classId) });
       } else if (data.type === 'fastLevel') {
         return json(res, 200, { ok: Engine.fastLevel(world, session.id) });
       } else if (data.type === 'upgrade' && typeof data.stat === 'string' && data.stat.length < 40) {
@@ -303,8 +310,7 @@ const server = http.createServer(async (req, res) => {
           Engine.sandboxMove(world, session.id, data.x, data.y);
         return json(res, ok ? 200 : 409, { ok });
       } else if (data.type === 'sandboxStats') {
-        const fields = ['hp', 'damage', 'speed', 'reload', 'bulletSpeed', 'bodyDamage'];
-        const valid = data.reset === true || fields.every(k => Number.isFinite(data.values?.[k]));
+        const valid = data.reset === true || (data.values && typeof data.values === 'object');
         const ok = valid && Engine.sandboxStats(world, session.id, data.reset === true ? null : data.values);
         return json(res, 200, { ok });
       } else if (data.type === 'sandboxWalls') {
@@ -494,6 +500,22 @@ function selfTest() {
   assert.equal(upgraded.modules.length, 4);
   assert.equal(upgraded.dashCooldown, 3.5);
   assert.ok(upgraded.phaseTime > 0);
+  const trial = Engine.createWorld({ seed: 84, bots: 0, gameMode: 'siege' });
+  const a = Engine.join(trial, { id: 'saw' });
+  const b = Engine.join(trial, { id: 'ally' });
+  assert.equal(a.team, b.team);
+  assert.equal(a.points, 42);
+  assert.ok(Engine.upgrade(trial, a.id, 'reload', 9));
+  assert.ok(Engine.chooseClass(trial, a.id, 'smasher'));
+  assert.ok(Engine.chooseClass(trial, a.id, 'spike'));
+  assert.equal(a.points, 42);
+  assert.equal(Engine.upgrade(trial, a.id, 'reload'), false);
+  assert.equal(Engine.chooseModule(trial, a.id, 'loader'), false);
+  assert.ok(Engine.distribute(trial, a.id, a.classId));
+  assert.equal(a.stats.health, 12);
+  assert.equal(a.stats.body, 12);
+  assert.equal(a.points, 0);
+  assert.equal(trial.round.waves, 10);
   const rotating = { world: Engine.createWorld({ seed: 705, bots: 2 }), members: new Set(), rotationIndex: 0, rotating: true };
   for (let i = 0; i <= CLASSICS.length; ++i) {
     updateRotation(rotating, rotationAt(rotationEpoch + i * ROTATION_MS));
@@ -560,7 +582,7 @@ function selfTest() {
       sessionsById.delete('one');
     }
   }
-  console.log('RDZEŃ — zaliczono testy trybów (' + Engine.gameModes.length + '), modułów, rotacji i synchronizacji.');
+  console.log('RDZEŃ — zaliczono testy trybów (' + Engine.gameModes.length + '), statystyk Piły, modułów, rotacji i synchronizacji.');
 }
 if (process.argv.includes('--test')) {
   selfTest();
