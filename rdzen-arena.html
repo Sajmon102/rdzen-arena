@@ -2655,7 +2655,7 @@ body.sandbox-editing #sandboxModal .modal{max-height:55dvh;padding:12px}
   function endSpectator(w,id){const p=w.players.find(p=>p.id===id);if(!p)return false;p._spectator=false;p.vx=p.vy=p._kickX=p._kickY=0;p._input={x:0,y:0,angle:p.angle,fire:false};if(w.walls.some(b=>circleRect(p.x,p.y,p.radius,b))){const pos=spawnPosition(w,true);p.x=pos.x;p.y=pos.y;}return true;}
   function join(w,options={}) {
     const id=String(options.id||uid(w,'p')).slice(0,80);const existing=w.players.find(p=>p.id===id);if(existing)return existing;
-    const pos=spawnPosition(w,true),skill=w.difficulty==='easy'?.35+random(w)*.18:w.difficulty==='normal'?.62+random(w)*.2:.84+random(w)*.14,p={id,name:String(options.name||'Pilot').replace(/[<>\x00-\x1f]/g,'').trim().slice(0,18)||'Pilot',x:pos.x,y:pos.y,angle:0,hp:110,maxHp:110,level:1,xp:0,nextXp:xpAt(1),score:0,respawnScore:0,kills:0,deaths:0,points:0,classId:'scout',stats:emptyStats(),modules:[],color:options.bot?palette[1+w.players.length%(palette.length-1)]:freeColor(w),bot:!!options.bot,dead:false,respawnIn:0,shield:3,boostTime:0,boostCharge:false,dashCooldown:0,relayProgress:0,radius:23,_input:{x:0,y:0,angle:0,fire:false,boost:false,dash:false},_reload:0,_regen:0,_bodyCooldown:0,_dashTime:0,_dashX:0,_dashY:0,_relayCooldown:0,_aiTime:0,_aiAngle:random(w)*Math.PI*2,_botSkill:skill,_botStrength:w.difficulty==='easy'?.5:w.difficulty==='normal'?1/1.5:1,_botDamage:w.difficulty==='easy'?.58:w.difficulty==='normal'?.78:1,_botReload:w.difficulty==='easy'?.72:w.difficulty==='normal'?.88:1};
+    const pos=spawnPosition(w,true),skill=w.difficulty==='easy'?.35+random(w)*.18:w.difficulty==='normal'?.62+random(w)*.2:.84+random(w)*.14,p={id,name:String(options.name||'Pilot').replace(/[<>\x00-\x1f]/g,'').trim().slice(0,18)||'Pilot',x:pos.x,y:pos.y,angle:0,hp:110,maxHp:110,level:1,xp:0,nextXp:xpAt(1),score:0,respawnScore:0,kills:0,deaths:0,points:0,classId:'scout',stats:emptyStats(),modules:[],color:options.bot?palette[1+w.players.length%(palette.length-1)]:freeColor(w),bot:!!options.bot,dead:false,respawnIn:0,shield:20,boostTime:0,boostCharge:false,dashCooldown:0,relayProgress:0,radius:23,_input:{x:0,y:0,angle:0,fire:false,boost:false,dash:false},_reload:0,_regen:0,_bodyCooldown:0,_dashTime:0,_dashX:0,_dashY:0,_relayCooldown:0,_aiTime:0,_aiAngle:random(w)*Math.PI*2,_botSkill:skill,_botStrength:w.difficulty==='easy'?.5:w.difficulty==='normal'?1/1.5:1,_botDamage:w.difficulty==='easy'?.58:w.difficulty==='normal'?.78:1,_botReload:w.difficulty==='easy'?.72:w.difficulty==='normal'?.88:1};
     Object.assign(p,movementReset());p._gameMode=w.gameMode;p._training=w._training;p.shieldHp=derived(p).shieldMax;p.radius=derived(p).r;if(p.bot)p.hp=p.maxHp=derived(p).hp;
     p.team=null;p.waiting=false;p.roundScore=0;
     w.players.push(p);if(w.round)roundJoin(w,p);return p;
@@ -2797,13 +2797,13 @@ body.sandbox-editing #sandboxModal .modal{max-height:55dvh;padding:12px}
     if(w.round){
       // In timed matches the build belongs to the round, not to one life.
       const spawn=p.team!=null?teamSpawn(w,p):spawnPosition(w,true);
-      Object.assign(p,movementReset(),spawn,{dead:false,respawnIn:0,shield:3,cloak:0,boostTime:0,boostCharge:false,
+      Object.assign(p,movementReset(),spawn,{dead:false,respawnIn:0,shield:20,cloak:0,boostTime:0,boostCharge:false,
         dashCooldown:0,relayProgress:0,_aiTime:0,_regen:0,_reload:.2,_bodyCooldown:0,_relayCooldown:0,_dashTime:0,
         _input:{x:0,y:0,angle:p.angle,fire:false,boost:false,dash:false}});
       const d=derived(p);p.hp=p.maxHp=d.hp;p.shieldHp=d.shieldMax;p.radius=d.r;
       emit(w,'spawn',p.x,p.y,p.color,'');return true;
     }
-    const pos=p.team!=null?teamSpawn(w,p):spawnPosition(w,true),kept=p.respawnScore||0;let level=1,xp=kept;while(xp>=xpAt(level)){xp-=xpAt(level);level++;}const nextXp=xpAt(level),stats=emptyStats();Object.assign(p,movementReset(),{x:pos.x,y:pos.y,classId:'scout',stats,level,xp,nextXp,modules:[],points:statBudget(level,w.gameMode),maxHp:byClass.scout.hp,hp:byClass.scout.hp,radius:byClass.scout.radius,score:kept,dead:false,respawnIn:0,shield:3,boostTime:0,boostCharge:false,dashCooldown:0,relayProgress:0,_regen:0,_reload:.2,_bodyCooldown:0,_relayCooldown:0,_dashTime:0,_input:{x:0,y:0,angle:p.angle,fire:false,boost:false,dash:false}});p.shieldHp=derived(p).shieldMax;p.radius=derived(p).r;if(p.bot||p._sandbox)p.hp=p.maxHp=derived(p).hp;emit(w,'spawn',p.x,p.y,p.color,'');return true;
+    const pos=p.team!=null?teamSpawn(w,p):spawnPosition(w,true),kept=p.respawnScore||0;let level=1,xp=kept;while(xp>=xpAt(level)){xp-=xpAt(level);level++;}const nextXp=xpAt(level),stats=emptyStats();Object.assign(p,movementReset(),{x:pos.x,y:pos.y,classId:'scout',stats,level,xp,nextXp,modules:[],points:statBudget(level,w.gameMode),maxHp:byClass.scout.hp,hp:byClass.scout.hp,radius:byClass.scout.radius,score:kept,dead:false,respawnIn:0,shield:20,boostTime:0,boostCharge:false,dashCooldown:0,relayProgress:0,_regen:0,_reload:.2,_bodyCooldown:0,_relayCooldown:0,_dashTime:0,_input:{x:0,y:0,angle:p.angle,fire:false,boost:false,dash:false}});p.shieldHp=derived(p).shieldMax;p.radius=derived(p).r;if(p.bot||p._sandbox)p.hp=p.maxHp=derived(p).hp;emit(w,'spawn',p.x,p.y,p.color,'');return true;
   }
   function markHit(w,target,attacker,value){
     const e=emit(w,'hit',target.x,target.y,target.color,'');
@@ -4107,7 +4107,7 @@ body.sandbox-editing #sandboxModal .modal{max-height:55dvh;padding:12px}
     w.bullets.length=0;
     for(const p of w.players){
       if(p.dead)continue;
-      Object.assign(p,teamSpawn(w,p),movementReset(),{shield:2,_dashTime:0,dashCooldown:0});
+      Object.assign(p,teamSpawn(w,p),movementReset(),{shield:20,_dashTime:0,dashCooldown:0});
     }
   }
   function pitchBot(w,p,dt){
@@ -4526,7 +4526,7 @@ function trainBoss(id){
    spot={x,y};break
  }
  if(!spot){toast('Brak wolnego miejsca w gnieździe. Spróbuj ponownie.');return}
- Object.assign(p,spot,{vx:0,vy:0,_kickX:0,_kickY:0,_dashTime:0,shield:2,hp:p.maxHp,shieldHp:E.derived(p).shieldMax,dashCooldown:0,angle:Math.atan2(boss.y-spot.y,boss.x-spot.x)});
+ Object.assign(p,spot,{vx:0,vy:0,_kickX:0,_kickY:0,_dashTime:0,shield:20,hp:p.maxHp,shieldHp:E.derived(p).shieldMax,dashCooldown:0,angle:Math.atan2(boss.y-spot.y,boss.x-spot.x)});
  world.bullets.length=0;particles=[];floatTexts=[];lastBossFight=id;
  cam1=spot;visualPlayers.delete(myId);autoSpin=autoFire=false;
  pointer.x=w/2+Math.cos(p.angle)*w*.19;pointer.y=h/2+Math.sin(p.angle)*h*.19;
