@@ -34,7 +34,8 @@ try {
 
 const ROTATION_MS = 15 * 60 * 1000;
 const CLASSICS = ['ffa','maze','grow'];
-const RELEASE = '10.0';
+const RELEASE = '12.0';
+const WORKSHOP_PASSWORD = 'milo';
 const rotationEpoch = Date.now();
 function rotationAt(now=Date.now()) {
   const elapsed = Math.max(0, now - rotationEpoch);
@@ -75,7 +76,7 @@ function makeRoom(slot, named, queue) {
   const rotation = rotationAt();
   const rotating = queue === 'auto';
   const gameMode = rotating ? rotation.mode : queue;
-  const bots = gameMode === 'siege' ? 4 : gameMode === 'ball' ? 5 : gameMode === 'royale' ? 11 : CLASSICS.includes(gameMode) ? 6 : 8;
+  const bots = ['siege','winter'].includes(gameMode) ? 4 : gameMode === 'ball' ? 5 : gameMode === 'royale' ? 11 : CLASSICS.includes(gameMode) ? 6 : 8;
   const world = Engine.createWorld({ bots, difficulty: 'normal', gameMode, seed: crypto.randomInt(1, 2147483647) });
   world.rotationRemaining = rotating ? rotation.remaining : null;
   return { ...slot, named, queue, rotating, rotationIndex: rotation.index,
@@ -143,10 +144,11 @@ function allowSession(session, kind, now) {
 
 function endSession(session) {
   if (!sessions.delete(session.token)) return;
+  if (session.room.editor?.id === session.id) session.room.editor = null;
   sessionsById.delete(session.id);
   session.room.members.delete(session.id);
   Engine.remove(session.room.world, session.id);
-  if (session.sandboxBaseline && session.room.members.size) {
+  if (session.sandboxBaseline && session.sandboxRound === session.room.world.round?.number && session.room.members.size) {
     Engine.restoreWalls(session.room.world, session.sandboxBaseline);
   }
   const stream = session.stream;
@@ -159,6 +161,23 @@ function stopInput(session) {
   const player = session.room.world.players.find(p => p.id === session.id);
   if (player) Engine.input(session.room.world, session.id, { ...idleInput, angle: player.angle });
   session.inputIdle = true;
+}
+
+// The private workshop has its own camera. The pilot stays at their original
+// coordinates so moving the camera cannot teleport a flag or claim a zone.
+function focusWorkshop(session) {
+  const { room, id } = session;
+  if (!session.canEdit || !session.editorOpen) return false;
+  const pilot = room.world.players.find(p => p.id === id);
+  if (!pilot || pilot.dead || pilot.waiting) return false;
+  room.editor ??= { id, camera: null };
+  stopInput(session);
+  return true;
+}
+function panWorkshop(camera, x, y, distance) {
+  const length = Math.max(1, Math.hypot(x,y));
+  camera.x = Math.min(Engine.config.width, Math.max(0, camera.x + x / length * distance));
+  camera.y = Math.min(Engine.config.height, Math.max(0, camera.y + y / length * distance));
 }
 
 function validateInput(data) {
@@ -189,7 +208,8 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, name: 'RDZEŃ', version: RELEASE, tanks: Engine.classes.length,
         modules: Engine.modules.length, bosses: Engine.bosses?.length || 1,
         protocol: 1, patch: true, players: sessions.size, rooms: rooms.size, gameMode: rotationAt().mode,
-        gameModes: Engine.gameModes, rotation: CLASSICS });
+        gameModes: Engine.gameModes, rotation: CLASSICS,
+          publicCounts: Object.fromEntries([...Engine.gameModes,'auto'].map(mode=>[mode,[...rooms.values()].reduce((n,r)=>n+(!r.named&&r.queue===mode?r.members.size:0),0)])) });
     }
     if (req.method === 'POST' && url.pathname === '/join') {
       const address = req.socket.remoteAddress || 'unknown';
@@ -197,7 +217,15 @@ const server = http.createServer(async (req, res) => {
       if (!limit || now - limit.start > 60000) { limit = { start: now, count: 0 }; joinLimits.set(address, limit); }
       if (++limit.count > 30) return json(res, 429, { error: 'Za dużo prób dołączenia. Poczekaj minutę.' });
       const data = await readJSON(req);
-      const code = typeof data.room === 'string' ? data.room.trim().toUpperCase() : '';
+      let code = typeof data.room === 'string' ? data.room.trim().toUpperCase() : '';
+      const workshop = data.workshopPassword !== undefined;
+      if (workshop) {
+        if (data.workshopPassword !== WORKSHOP_PASSWORD) return json(res, 403, { error: 'Nieprawidłowe hasło do warsztatu.' });
+        if (!code) {
+          do { code = 'W' + crypto.randomBytes(3).toString('hex').toUpperCase(); }
+          while (rooms.has('named:' + code));
+        }
+      }
       const named = !!code;
       if ((data.room !== undefined && typeof data.room !== 'string') || (named && !/^[A-Z0-9]{3,12}$/.test(code))) {
         return json(res, 400, { error: 'Kod pokoju musi mieć od 3 do 12 liter A–Z lub cyfr.' });
@@ -210,12 +238,13 @@ const server = http.createServer(async (req, res) => {
       const rawName = typeof data.name === 'string' ? data.name : '';
       const name = Array.from(rawName.replace(/[\u0000-\u001f\u007f]/g, '').trim()).slice(0, 18).join('') || 'Pilot';
       let room = rooms.get(slot.key);
+      if (room && workshop) return json(res, 409, { error: 'Kod jest zajęty. Wpisz inny lub wyczyść pole, by wylosować kod.' });
       const host = named && !room;
       if (!room) {
         if (rooms.size >= MAX_ROOMS) return json(res, 503, { error: 'Serwer ma już maksymalną liczbę pokoi.' });
         room = makeRoom(slot, named, queue);
       }
-      const canEdit = host && CLASSICS.includes(room.world.gameMode);
+      const canEdit = host;
       if (room.members.size >= MAX_PLAYERS) return json(res, 409, { error: 'Ten pokój jest pełny (12 graczy).' });
       const id = crypto.randomUUID();
       const token = crypto.randomBytes(24).toString('hex');
@@ -223,14 +252,15 @@ const server = http.createServer(async (req, res) => {
       rooms.set(slot.key, room);
       const session = {
         id, token, room, canEdit, stream: null, deadline: performance.now() + RECONNECT_MS,
-        lastInput: now, inputIdle: false, sandboxBaseline: null,
+        lastInput: now, inputIdle: false, sandboxBaseline: null, editorOpen: workshop,
         limits: { input: { time: now, available: 120 }, action: { time: now, available: 16 } },
       };
       room.members.add(id);
       sessions.set(token, session);
       sessionsById.set(id, session);
+      if (workshop) focusWorkshop(session);
       return json(res, 200, { id, token, version: RELEASE, room: room.name, named, host, canEdit,
-        gameMode: room.world.gameMode, rotating: room.rotating });
+        gameMode: room.world.gameMode, rotating: room.rotating, editorOpen: session.editorOpen });
     }
     if (req.method === 'GET' && url.pathname === '/events') {
       const token = url.searchParams.get('token');
@@ -258,14 +288,22 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: false, roundNumber: world.round?.number });
       }
       if (kind === 'action' && typeof data.type === 'string' && data.type.startsWith('sandbox')) {
-        if (!session.canEdit || !CLASSICS.includes(world.gameMode)) {
-          return json(res, 403, { ok: false, error: 'Edytor jest dostępny tylko dla twórcy pokoju z kodem w trybach klasycznych.' });
+        if (!session.canEdit) {
+          return json(res, 403, { ok: false, error: 'Tylko gospodarz może edytować pokój z kodem.' });
         }
         if (data.type === 'sandboxUnlock') {
-          session.editorOpen = data.password === 'milo';
-          return json(res, 200, { ok: session.editorOpen });
+          if (data.password !== WORKSHOP_PASSWORD) return json(res, 200, { ok: false });
+          session.editorOpen = true;
+          return json(res, 200, { ok: focusWorkshop(session) });
         }
         if (!session.editorOpen) return json(res, 403, { ok: false, error: 'Wpisz hasło do warsztatu.' });
+        if (data.type === 'sandboxFocus') return json(res, 200, { ok: focusWorkshop(session) });
+        if (data.type === 'sandboxSpectator' && data.enabled === false) {
+          session.room.editor = null;
+          stopInput(session);
+          return json(res, 200, { ok: true });
+        }
+        if (session.room.editor?.id !== session.id) return json(res, 409, { ok: false, error: 'Otwórz warsztat.' });
         if (revisionAtStart !== world.mapRevision || (data.mapRevision != null && data.mapRevision !== world.mapRevision)) {
           return json(res, 409, { ok: false, error: 'Mapa uległa zmianie. Spróbuj ponownie.' });
         }
@@ -297,24 +335,20 @@ const server = http.createServer(async (req, res) => {
       } else if (data.type === 'sandboxSpectator' && typeof data.enabled === 'boolean') {
         const player = world.players.find(item => item.id === session.id);
         if (!player) return json(res, 404, { error: 'Nie znaleziono czołgu.' });
-        if (data.enabled) {
-          if (player.dead) return json(res, 409, { ok: false, error: 'Najpierw odrodź czołg.' });
-          player._spectator = true;
-          stopInput(session);
-          world.bullets = world.bullets.filter(b => b.ownerId !== session.id);
-          player._reload = 0;
-        } else if (player._spectator) Engine.endSpectator(world, session.id);
+        session.room.editor.camera = { x: player.x, y: player.y };
+        stopInput(session);
         return json(res, 200, { ok: true });
       } else if (data.type === 'sandboxMove') {
-        const ok = Number.isFinite(data.x) && Number.isFinite(data.y) &&
-          Engine.sandboxMove(world, session.id, data.x, data.y);
+        const camera = session.room.editor.camera;
+        const ok = !!camera && Number.isFinite(data.x) && Number.isFinite(data.y);
+        if (ok) panWorkshop(camera, data.x, data.y, 240);
         return json(res, ok ? 200 : 409, { ok });
       } else if (data.type === 'sandboxStats') {
         const valid = data.reset === true || (data.values && typeof data.values === 'object');
-        const ok = valid && Engine.sandboxStats(world, session.id, data.reset === true ? null : data.values);
+        const ok = valid && Engine.sandboxStats(world, session.id, data.reset === true ? null : data.values, true);
         return json(res, 200, { ok });
       } else if (data.type === 'sandboxWalls') {
-        if (!world.players.some(p => p.id === session.id && p._spectator)) {
+        if (!session.room.editor.camera) {
           return json(res, 409, { ok: false, error: 'Włącz edytor mapy.' });
         }
         if (!Array.isArray(data.walls) || data.walls.length > 250 ||
@@ -322,8 +356,11 @@ const server = http.createServer(async (req, res) => {
           return json(res, 400, { error: 'Podaj do 250 ścian z prawidłowymi współrzędnymi.' });
         }
         const original = session.sandboxBaseline || world.walls.map(w => ({ ...w }));
-        const ok = Engine.sandboxWalls(world, data.walls);
-        if (ok) session.sandboxBaseline = original;
+        const ok = Engine.sandboxWalls(world, data.walls, true);
+        if (ok) {
+          session.sandboxBaseline = original;
+          session.sandboxRound = world.round?.number;
+        }
         return json(res, 200, { ok, mapRevision: world.mapRevision, walls: ok ? world.walls : undefined });
       } else return json(res, 400, { error: 'Nieznana akcja.' });
       return json(res, 200, { ok: true });
@@ -419,6 +456,7 @@ function publish(room, now) {
   }
   if (!targets.length) return;
   const { walls, shapes, ...common } = Engine.snapshot(room.world);
+  if (room.editor) common.workshop = room.editor;
   const changes = shapeChanges(room, shapes);
   let full, legacy, compact;
   for (const stream of targets) {
@@ -472,8 +510,18 @@ function tick() {
   }
   const rotation = rotationAt();
   for (const room of rooms.values()) {
-    updateRotation(room, rotation);
-    for (let i = 0; i < steps; i++) Engine.step(room.world, STEP_MS / 1000);
+    if (room.editor) {
+      const { id, camera } = room.editor;
+      const input = room.world.players.find(p => p.id === id)?._input;
+      if (camera && input) panWorkshop(camera, input.x, input.y, steps * 950 / 60);
+    } else {
+      updateRotation(room, rotation);
+      const round = room.world.round?.number;
+      for (let i = 0; i < steps; i++) Engine.step(room.world, STEP_MS / 1000);
+      if (round !== room.world.round?.number) {
+        for (const id of room.members) sessionsById.get(id).sandboxBaseline = null;
+      }
+    }
     if (broadcast) publish(room, now);
   }
   if (now - lastCleanup >= 10000) {
@@ -516,6 +564,70 @@ function selfTest() {
   assert.equal(a.stats.body, 12);
   assert.equal(a.points, 0);
   assert.equal(trial.round.waves, 10);
+  // Test cross-branch evolutions, gate scoring and a dash without neutral collisions.
+  {
+    const E = Engine;
+    const all=new Set(E.classes.map(c=>c.id));
+    assert.equal(all.size,260);
+    assert.equal(E.modules.length,24);
+    assert.equal(E.bosses.length,12);
+    for(const c of E.classes){
+      for(const path of [c.parent,...(c.alternates||[])].filter(Boolean)){
+        assert(all.has(path),c.id+' has an unknown parent');
+        assert(E.eligibleClass({classId:path,level:E.classLevel(c,'assault')},c,'assault'));
+        if(c.armsOnly)assert(!E.eligibleClass({classId:path,level:99},c,'ffa'));
+      }
+      if(c.level===60){
+        const ends=E.classes.filter(t=>E.eligibleClass({classId:c.id,level:50},t,'winter'));
+        assert(ends.length>=2&&ends.every(t=>t.level===50));
+        assert(!ends.some(t=>E.eligibleClass({classId:c.id,level:49},t,'winter')));
+      }
+    }
+    const testMap=E.createWorld({gameMode:'ffa',bots:0});
+    const trial=E.join(testMap,{id:'tester'});
+    trial.level=60;
+    assert(!E.chooseClass(testMap,trial.id,'tesla'));
+    assert(!E.chooseModule(testMap,trial.id,'hardcase'));
+    for(const def of E.bosses){
+      assert(E.selectBoss(testMap,def.id));
+      const s=testMap.shapes.find(q=>q.type==='guardian');
+      const attacks=[1,2].map(phase=>E.bossPattern({...s,phase,spokes:phase===1?10:14}));
+      assert(attacks[0].length&&attacks[1].length>=attacks[0].length);
+      assert.notDeepEqual(attacks[0],attacks[1]);
+      for(const a of attacks.flat())assert([a.x,a.y,a.angle,a.speed,a.radius,a.wait,a.len,a.damage].every(Number.isFinite));
+    }
+    for (const mode of ['mother','assault','hunt','winter','maze2']){
+     const w=E.createWorld({gameMode:mode,bots:0}),p=E.join(w,{id:'tester'});
+     for(const tank of ['twin','tripleShot','penta'])assert(E.chooseClass(w,p.id,tank));
+     assert.equal(p.level,45);
+     assert(E.chooseClass(w,p.id,'etude'));
+     assert(!E.chooseClass(w,p.id,'fugue'));
+     assert(E.chooseModule(w,p.id,'pulseCell'));
+     assert(!E.chooseModule(w,p.id,'hardcase'));
+     assert(!E.chooseModule(w,p.id,'ramPlate'));
+     p.level=50;
+     assert(E.chooseClass(w,p.id,'fugue'));
+     assert(E.chooseModule(w,p.id,'ramPlate'));
+     assert.equal(E.snapshot(w).players.find(q=>q.id===p.id).classId,'fugue');
+     assert.equal(E.statBudget(55,mode),mode==='maze2'?42:52);
+     for(const c of E.classes.filter(c=>c.level===45)){
+        const next=E.classes.filter(t=>E.eligibleClass({classId:c.id,level:45},t,mode));
+        assert(next.length>=2&&next.every(c=>c.level===60));
+     }
+    }
+    const room=E.createWorld({gameMode:'nexus',bots:0}),pilot=E.join(room,{id:'hero'}),r=room.round;
+    const start=pilot.radius;
+    for(let i=1;i<=8;i++){
+     const gate=r.portals[r.gate];Object.assign(pilot,{x:gate.x,y:gate.y});
+     E.step(room,1/60);
+     assert.equal(pilot.roundScore,i);
+     if(i===4)assert(pilot.radius>start&&pilot.level>=60);
+    }
+    assert.equal(r.winnerId,pilot.id);
+    const d=E.createWorld({gameMode:'dread',bots:0}),a=E.join(d,{id:'one'}),b=E.join(d,{id:'two'}),c=E.join(d,{id:'three'});
+    for(const [i,p] of [a,b,c].entries())Object.assign(p,{x:3000+i*100,y:2200,shield:0,shieldHp:0});
+    d.shapes=[];E.input(d,a.id,{y:1,dash:true,angle:0});E.step(d,1/60);assert.ok(b.hp<b.maxHp);assert.equal(c.hp,c.maxHp);
+  }
   const rotating = { world: Engine.createWorld({ seed: 705, bots: 2 }), members: new Set(), rotationIndex: 0, rotating: true };
   for (let i = 0; i <= CLASSICS.length; ++i) {
     updateRotation(rotating, rotationAt(rotationEpoch + i * ROTATION_MS));
@@ -553,9 +665,18 @@ function selfTest() {
     }
     assert.ok(snapshot.players.every(p => [p.x, p.y, p.hp].every(Number.isFinite)));
     assert.ok(snapshot.players.some(p => p.id === 'two'));
-    if (gameMode === 'siege') assert.ok(snapshot.round.core.hp > 0);
+      if (snapshot.round?.core) assert.ok(snapshot.round.core.hp > 0);
     else if (gameMode === 'ball') assert.ok(snapshot.round.ball.radius > 0);
     else assert.ok(snapshot.shapes.length);
+      if (world.round) {
+        const editor = Engine.createWorld({ gameMode, seed: 8, bots: 0 });
+        const me = Engine.join(editor, {id:'host'});
+        assert.ok(!Engine.sandboxStats(editor, me.id, {hp:1234}));
+        assert.ok(Engine.sandboxStats(editor, me.id, {hp:1234}, true));
+        assert.equal(me.maxHp, 1234);
+        assert.ok(Engine.sandboxWalls(editor, editor.walls, true), gameMode + ' workshop');
+        if (editor.round.core || editor.round.pitch) assert.ok(!Engine.sandboxWalls(editor, [], true));
+      }
     assert.ok(eventFrame(snapshot).startsWith('event: state\n'));
     if (world.round) {
       // Check the actual per-client packet sequence across a round boundary.
@@ -582,7 +703,7 @@ function selfTest() {
       sessionsById.delete('one');
     }
   }
-  console.log('RDZEŃ — zaliczono testy trybów (' + Engine.gameModes.length + '), statystyk Piły, modułów, rotacji i synchronizacji.');
+  console.log('RDZEŃ — zaliczono testy trybów (' + Engine.gameModes.length + '), drzewka, Arms Race, bossów, statystyk Piły, modułów, rotacji i synchronizacji.');
 }
 if (process.argv.includes('--test')) {
   selfTest();
